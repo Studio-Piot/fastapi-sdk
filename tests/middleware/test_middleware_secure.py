@@ -43,6 +43,58 @@ def test_https_middleware_with_settings(app, client):
         assert not response.headers.get("location")  # No redirect
 
 
+def _https_app(**kwargs) -> TestClient:
+    """App with one route behind EnforceHTTPSMiddleware."""
+    app = FastAPI()
+
+    @app.get("/ping")
+    async def ping():
+        return {"ok": True}
+
+    app.add_middleware(EnforceHTTPSMiddleware, **kwargs)
+    return TestClient(app)
+
+
+def test_https_enforce_true_redirects_any_env():
+    """enforce=True redirects plain HTTP even outside production."""
+    client = _https_app(env="staging", enforce=True)
+    response = client.get(
+        "/ping?a=1", headers={"x-forwarded-proto": "http"}, follow_redirects=False
+    )
+    assert response.status_code == 307
+    assert response.headers["location"].startswith("https://")
+    assert response.headers["location"].endswith("/ping?a=1")
+
+
+def test_https_enforce_true_passes_https():
+    """enforce=True lets HTTPS requests through (via X-Forwarded-Proto)."""
+    client = _https_app(env="staging", enforce=True)
+    response = client.get("/ping", headers={"x-forwarded-proto": "https"})
+    assert response.status_code == 200
+
+
+def test_https_enforce_false_never_redirects():
+    """enforce=False disables the redirect, even in production."""
+    client = _https_app(env="production", enforce=False)
+    response = client.get(
+        "/ping", headers={"x-forwarded-proto": "http"}, follow_redirects=False
+    )
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("env", "redirects"),
+    [("production", True), ("development", False), ("staging", False)],
+)
+def test_https_enforce_default_keeps_env_rule(env, redirects):
+    """Without enforce, only env == "production" redirects (0.13.0 behaviour)."""
+    client = _https_app(env=env)
+    response = client.get(
+        "/ping", headers={"x-forwarded-proto": "http"}, follow_redirects=False
+    )
+    assert (response.status_code == 307) is redirects
+
+
 DEFAULT_HEADERS = {
     "strict-transport-security": "max-age=63072000; includeSubDomains",
     "x-content-type-options": "nosniff",

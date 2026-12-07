@@ -164,6 +164,15 @@ The middleware accepts the following parameters:
 - `env`: The environment name
   - "production": Enforces HTTPS
   - "development": No HTTPS enforcement
+- `enforce` (optional): turns enforcement on (`True`) or off (`False`) whatever `env` is. Leave it as `None` (the default) to keep the `env == "production"` rule. Use it for environments such as staging:
+
+```python
+app.add_middleware(
+    EnforceHTTPSMiddleware,
+    env=settings.ENVIRONMENT,
+    enforce=settings.ENVIRONMENT not in ("development", "test"),
+)
+```
 
 ### Behavior
 

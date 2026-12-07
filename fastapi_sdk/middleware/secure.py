@@ -15,6 +15,7 @@ See: https://fastapi.tiangolo.com/advanced/middleware/#httpsredirectmiddleware
 """
 
 from collections.abc import Mapping, Sequence
+from typing import Optional
 
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -34,7 +35,8 @@ DEFAULT_SECURITY_HEADERS: dict[str, str] = {
 
 class EnforceHTTPSMiddleware(BaseHTTPMiddleware):
     """
-    Middleware to enforce HTTPS in production environments.
+    Middleware to enforce HTTPS in production environments (or wherever
+    ``enforce=True``).
 
     Unlike FastAPI's built-in HTTPSRedirectMiddleware, this middleware:
     - Only enforces HTTPS in production (allows HTTP in development)
@@ -44,7 +46,7 @@ class EnforceHTTPSMiddleware(BaseHTTPMiddleware):
     See: https://fastapi.tiangolo.com/advanced/middleware/#httpsredirectmiddleware
     """
 
-    def __init__(self, app, env: str = "development"):
+    def __init__(self, app, env: str = "development", enforce: Optional[bool] = None):
         """Initialize the middleware.
 
         Args:
@@ -52,9 +54,13 @@ class EnforceHTTPSMiddleware(BaseHTTPMiddleware):
             env: The environment name (default: "development")
                 - "production": Enforces HTTPS
                 - Other values: No HTTPS enforcement
+            enforce: Explicitly turn enforcement on or off, whatever ``env``
+                is (for example ``True`` on a staging environment). ``None``
+                (the default) keeps the ``env == "production"`` rule.
         """
         super().__init__(app)
         self.env = env
+        self.enforce = enforce if enforce is not None else env == "production"
 
     async def dispatch(self, request: Request, call_next):
         """Dispatch request with HTTPS enforcement in production.
@@ -66,8 +72,8 @@ class EnforceHTTPSMiddleware(BaseHTTPMiddleware):
         Returns:
             RedirectResponse if HTTP in production, otherwise proceeds normally
         """
-        # Only enforce HTTPS in production
-        if self.env == "production":
+        # Enforce HTTPS in production, or wherever ``enforce`` turned it on
+        if self.enforce:
             # Check X-Forwarded-Proto header first (for proxy/load balancer scenarios)
             # Fall back to request URL scheme if header is not present
             proto = request.headers.get("x-forwarded-proto", request.url.scheme)
