@@ -13,6 +13,7 @@ A powerful SDK for building FastAPI applications with built-in authentication, a
 - 🗄️ **Database Operations**
   - Automatic CRUD operations
   - Soft delete support
+  - Unique fields (409 on duplicates)
   - Pagination
   - Relationship handling
 
@@ -33,7 +34,7 @@ A powerful SDK for building FastAPI applications with built-in authentication, a
 ### Controllers & schemas
 
 - [Route Controller](https://github.com/Studio-Piot/fastapi-sdk/blob/main/docs/route_controller.md) — Authenticated CRUD routes, pagination, and soft delete
-- [Model Controller](https://github.com/Studio-Piot/fastapi-sdk/blob/main/docs/model_controller.md) — MongoDB/ODMantic CRUD, relationships, and ownership rules
+- [Model Controller](https://github.com/Studio-Piot/fastapi-sdk/blob/main/docs/model_controller.md) — MongoDB/ODMantic CRUD, relationships, ownership rules, and unique fields
 - [Schemas](https://github.com/Studio-Piot/fastapi-sdk/blob/main/docs/schemas.md) — Base, create, update, response, and paginated schema patterns
 
 ### Auth & security

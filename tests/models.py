@@ -86,3 +86,17 @@ class TaskModel(Model):
             Index(TaskModel.uuid, unique=True),
         ]
     }
+
+
+class BranchModel(Model):
+    """Branch model, used to test unique fields (``name`` scoped by ``parent_id``)."""
+
+    created_at: datetime
+    updated_at: datetime
+    uuid: ShortUUIDType = Field(default_factory=lambda: ShortUUID.generate("brn"))
+    parent_id: str
+    parent_type: Optional[str] = Field(default=None)
+    name: Optional[str] = Field(default=None)
+    reference: Optional[str] = Field(default=None)
+    number: Optional[int] = Field(default=None)
+    deleted: bool = False

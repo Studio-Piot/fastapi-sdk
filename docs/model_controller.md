@@ -858,6 +858,81 @@ class PublicProjectController(ModelController):
    - Consider caching for frequently accessed ownership data
    - Monitor query performance with large claim arrays
 
+## Unique Fields
+
+Declare fields whose values must be unique with `unique_fields`. The controller checks them in `create`, `update` and `undelete`, and raises a 409 when another record already has the value. An empty list (the default) changes nothing.
+
+```python
+from fastapi_sdk import UniqueField
+
+
+class Account(ModelController):
+    model = AccountModel
+    schema_create = AccountCreate
+    schema_update = AccountUpdate
+    unique_fields = [
+        UniqueField("name", message="An account with this name already exists"),
+        UniqueField("reference"),
+    ]
+
+
+def branch_message(record: dict) -> str:
+    if record.get("parent_type") == "BROKER":
+        return "This firm already has an office with this name"
+    return "This firm already has a branch with this name"
+
+
+class Branch(ModelController):
+    model = BranchModel
+    schema_create = BranchCreate
+    schema_update = BranchUpdate
+    unique_fields = [UniqueField("name", scope=["parent_id"], message=branch_message)]
+```
+
+### UniqueField Options
+
+| Option | Default | Description |
+|---|---|---|
+| `field` | (required) | Model field that must be unique. |
+| `scope` | `[]` | Model fields that must also match for two records to conflict, e.g. `["parent_id"]` for names unique per parent. |
+| `case_insensitive` | `True` | `"London"` and `"london"` conflict. |
+| `normalise_whitespace` | `True` | Strings are trimmed and internal runs of whitespace collapsed to one space before they are stored and compared: `"  Smith   &  Co "` is stored as `"Smith & Co"`. |
+| `include_deleted` | `False` | Count soft-deleted records as conflicts. By default a value can be reused once its record is deleted. |
+| `message` | `"This <field> is already in use"` | Error message, or a callable `(record: dict) -> str`. On update the record is the stored record merged with the submitted data. |
+
+### Error
+
+A conflict raises `HTTPException(409)`, returned through the error envelope as:
+
+```json
+{"code": "DUPLICATE_VALUE", "message": "An account with this name already exists", "field": "name"}
+```
+
+Fields are checked in declaration order; the first conflict wins.
+
+### Behaviour
+
+- **Create:** the check runs after `before_create`, so values the hook sets or normalises are the ones checked.
+- **Update:** the check runs after `get` (so a record the caller can't see still returns `None`) and after `before_update`. A field is only checked when its value changes under the comparison rules above, or when one of its scope fields changes (a branch moved to another firm is re-checked in the new firm). Records that already share a value can still be saved unchanged.
+- **Undelete:** every unique field is re-checked. If a value was taken while the record was deleted, `undelete` raises the 409 and the record stays deleted.
+- **Legacy data:** with `normalise_whitespace`, the query also matches values stored before normalisation (surrounding whitespace, several spaces), so `"Smith  & Co"` in the database conflicts with a new `"smith & co"`.
+- `None` and blank strings are never checked, so optional fields can be empty on many records.
+- Non-string values (numbers, references) are matched by equality.
+- The check lives in `ModelController` itself, not in the hooks, so overriding `before_create` or `before_update` without calling `super()` does not skip it.
+
+### Limitations
+
+This is an application-level check: two simultaneous requests with the same value can both pass it. There is no database index behind it, because a unique index cannot express case-insensitive matching combined with soft delete. Add a unique index yourself where races matter and case/whitespace rules are not needed.
+
+### Helpers
+
+The comparison rules are available in `fastapi_sdk.utils.unique` for reuse, for example in duplicate reports:
+
+- `normalise(value, *, normalise_whitespace=True)`: trim and collapse whitespace.
+- `same_value(a, b, *, case_insensitive=True, normalise_whitespace=True)`: compare two values.
+- `value_query(value, *, case_insensitive=True, normalise_whitespace=True)`: the MongoDB condition matching a value.
+- `is_blank(value)`: `None` or a whitespace-only string.
+
 ## Complete API Reference
 
 ### Core Methods
@@ -958,6 +1033,9 @@ Undeletes a model by setting the `deleted` flag to False.
 
 **Returns:**
 - The undeleted model instance or None if not found
+
+**Raises:**
+- `HTTPException(409)` with code `DUPLICATE_VALUE` if a unique field value was taken while the record was deleted (see [Unique Fields](#unique-fields))
 
 #### `list(page: int = 1, query: Optional[List[dict]] = None, order_by: Optional[dict] = None, claims: Optional[Dict[str, Any]] = None) -> Dict[str, Any]`
 Lists models with pagination and filtering.

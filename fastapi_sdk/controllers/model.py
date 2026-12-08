@@ -1,7 +1,8 @@
 """Controller module for crud operations."""
 
 import warnings
-from typing import Any, Dict, Generic, List, Optional, Type, TypeVar
+from enum import Enum
+from typing import Any, Callable, Dict, Generic, List, Optional, Type, TypeVar, Union
 
 from fastapi import HTTPException
 from odmantic import AIOEngine, EmbeddedModel, Model
@@ -10,6 +11,7 @@ from typing_extensions import TypedDict
 
 from fastapi_sdk.utils.constants import ErrorCode
 from fastapi_sdk.utils.schema import datetime_now_sec
+from fastapi_sdk.utils.unique import is_blank, normalise, same_value, value_query
 
 ModelT = TypeVar("ModelT", bound=Model)
 SchemaCreateT = TypeVar("SchemaCreateT", bound=BaseModel)
@@ -46,6 +48,56 @@ class OwnershipRule:
         self.allow_public = allow_public
 
 
+class UniqueField:
+    """A model field whose value must be unique among non-deleted records.
+
+    Checked by ``ModelController`` on create, update and undelete. A duplicate
+    raises ``HTTPException(409)`` with ``code`` ``DUPLICATE_VALUE``. This is an
+    application-level check: two simultaneous requests can both pass it.
+    """
+
+    def __init__(
+        self,
+        field: str,
+        *,
+        scope: Optional[List[str]] = None,
+        case_insensitive: bool = True,
+        normalise_whitespace: bool = True,
+        include_deleted: bool = False,
+        message: Optional[Union[str, Callable[[dict], str]]] = None,
+    ):
+        """Initialize the unique field.
+
+        Args:
+            field: The model field that must be unique.
+            scope: Model fields that must also match for two records to conflict
+                (e.g. ``["parent_id"]`` for names unique per parent).
+            case_insensitive: Compare strings ignoring case.
+            normalise_whitespace: Trim strings and collapse internal whitespace
+                before storing and comparing them.
+            include_deleted: Count soft-deleted records as conflicts.
+            message: Error message, or a callable receiving the record (dict) and
+                returning one. Defaults to ``"This <field> is already in use"``.
+        """
+        self.field = field
+        self.scope = list(scope or [])
+        self.case_insensitive = case_insensitive
+        self.normalise_whitespace = normalise_whitespace
+        self.include_deleted = include_deleted
+        self.message = message
+
+    def message_for(self, record: dict) -> str:
+        """Return the error message for a conflict on ``record``."""
+        if callable(self.message):
+            return self.message(record)
+        return self.message or f"This {self.field} is already in use"
+
+
+def _query_value(value: Any) -> Any:
+    """Make a scope value usable in a raw MongoDB query."""
+    return value.value if isinstance(value, Enum) else value
+
+
 class ModelController(Generic[ModelT, SchemaCreateT, SchemaUpdateT]):
     """Base controller class."""
 
@@ -60,10 +112,84 @@ class ModelController(Generic[ModelT, SchemaCreateT, SchemaUpdateT]):
     extra_pipeline: Optional[List[dict]] = (
         None  # Custom MongoDB aggregation pipeline stages
     )
+    unique_fields: List[UniqueField] = []  # Fields whose values must be unique
 
     def __init__(self, db_engine: AIOEngine):
         """Initialize the controller."""
         self.db_engine = db_engine
+
+    def _normalise_unique_values(self, data_dict: dict) -> dict:
+        """Normalise whitespace in submitted values of unique string fields."""
+        for uf in self.unique_fields:
+            if uf.normalise_whitespace and isinstance(data_dict.get(uf.field), str):
+                data_dict[uf.field] = normalise(data_dict[uf.field])
+        return data_dict
+
+    def _unique_query(
+        self, uf: UniqueField, record: dict, exclude_uuid: Optional[str] = None
+    ) -> dict:
+        """Build the query finding records that conflict with ``record`` on ``uf``."""
+        query: Dict[str, Any] = {
+            uf.field: value_query(
+                record.get(uf.field),
+                case_insensitive=uf.case_insensitive,
+                normalise_whitespace=uf.normalise_whitespace,
+            )
+        }
+        for scope_field in uf.scope:
+            query[scope_field] = _query_value(record.get(scope_field))
+        if not uf.include_deleted:
+            query["deleted"] = {"$ne": True}
+        if exclude_uuid is not None:
+            query["uuid"] = {"$ne": exclude_uuid}
+        return query
+
+    async def _find_unique_conflict(self, query: dict) -> Optional[dict]:
+        """Return the first record matching a uniqueness query, if any."""
+        collection = self.db_engine.get_collection(self.model)
+        return await collection.find_one(query, {"_id": 1})
+
+    async def _ensure_unique(
+        self,
+        record: dict,
+        *,
+        exclude_uuid: Optional[str] = None,
+        existing: Optional[dict] = None,
+    ) -> None:
+        """Raise a 409 if ``record`` duplicates another record on a unique field.
+
+        Args:
+            record: The record as it will be saved (merged with the stored record
+                on update).
+            exclude_uuid: The uuid of the record itself, so it never conflicts
+                with itself.
+            existing: The stored record, on update. Fields whose value and scope
+                are unchanged are not checked, so records that already have a
+                duplicate can still be saved.
+        """
+        for uf in self.unique_fields:
+            value = record.get(uf.field)
+            if is_blank(value):
+                continue
+            if existing is not None:
+                scope_changed = any(record.get(s) != existing.get(s) for s in uf.scope)
+                if not scope_changed and same_value(
+                    value,
+                    existing.get(uf.field),
+                    case_insensitive=uf.case_insensitive,
+                    normalise_whitespace=uf.normalise_whitespace,
+                ):
+                    continue
+            query = self._unique_query(uf, record, exclude_uuid)
+            if await self._find_unique_conflict(query):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": ErrorCode.DUPLICATE_VALUE.value,
+                        "message": uf.message_for(record),
+                        "field": uf.field,
+                    },
+                )
 
     @classmethod
     def register_controller(
@@ -281,6 +407,11 @@ class ModelController(Generic[ModelT, SchemaCreateT, SchemaUpdateT]):
         if hasattr(self, "before_create"):
             data_dict = await self.before_create(data_dict, claims)
 
+        # Enforce unique fields (after the hook, so derived values are checked)
+        if self.unique_fields:
+            data_dict = self._normalise_unique_values(data_dict)
+            await self._ensure_unique(data_dict)
+
         model = self.model(**data_dict)
         model = await self.db_engine.save(model)
 
@@ -307,6 +438,14 @@ class ModelController(Generic[ModelT, SchemaCreateT, SchemaUpdateT]):
         # Call before_update hook if implemented
         if hasattr(self, "before_update"):
             data_dict = await self.before_update(data_dict, claims)
+
+        # Enforce unique fields against the record as it will be saved
+        if self.unique_fields:
+            data_dict = self._normalise_unique_values(data_dict)
+            existing = model.model_dump()
+            await self._ensure_unique(
+                {**existing, **data_dict}, exclude_uuid=uuid, existing=existing
+            )
 
         # Update the fields submitted
         for field, value in data_dict.items():
@@ -510,9 +649,15 @@ class ModelController(Generic[ModelT, SchemaCreateT, SchemaUpdateT]):
 
         Returns:
             The undeleted model or None if not found
+
+        Raises:
+            HTTPException: 409 if a unique field value was taken while the record
+                was deleted. The record stays deleted.
         """
         model = await self.get(uuid, claims, include_deleted=True)
         if model:
+            if self.unique_fields:
+                await self._ensure_unique(model.model_dump(), exclude_uuid=model.uuid)
             model.deleted = False
             return await self.db_engine.save(model)
         return None

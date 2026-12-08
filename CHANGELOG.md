@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-08
+
+### Added
+
+- `ModelController.unique_fields` declares fields whose values must be unique, with `UniqueField(field, scope=..., case_insensitive=..., normalise_whitespace=..., include_deleted=..., message=...)`. `create`, `update` and `undelete` raise a 409 with `code` `DUPLICATE_VALUE` and the conflicting `field`. By default, comparison ignores case and whitespace, soft-deleted records are ignored, and string values are stored trimmed with internal whitespace collapsed. Updates only re-check a value when it, or its scope, changes. `undelete` now raises the 409 when a value was taken while the record was deleted. This is an application-level check, not a database index. See `docs/model_controller.md`.
+- `ErrorCode.DUPLICATE_VALUE`.
+- `fastapi_sdk.utils.unique` helpers: `normalise`, `same_value`, `value_query` and `is_blank`.
+
 ## [0.14.0] - 2026-12-07
 
 ### Added
