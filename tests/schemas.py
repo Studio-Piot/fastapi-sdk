@@ -139,3 +139,30 @@ class TaskResponse(TaskBase):
     project: Optional["ProjectResponse"] = Field(default=None)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+##########
+# Branch #
+##########
+
+
+class BranchCreate(BaseModel):
+    """Schema for creating a branch"""
+
+    parent_id: str
+    parent_type: Optional[str] = None
+    name: Optional[str] = None
+    reference: Optional[str] = None
+    number: Optional[int] = None
+    created_at: datetime = Field(default_factory=datetime_now_sec)
+    updated_at: datetime = Field(default_factory=datetime_now_sec)
+
+
+class BranchUpdate(BaseModel):
+    """Schema for updating a branch"""
+
+    parent_id: Optional[str] = None
+    parent_type: Optional[str] = None
+    name: Optional[str] = None
+    reference: Optional[str] = None
+    number: Optional[int] = None
